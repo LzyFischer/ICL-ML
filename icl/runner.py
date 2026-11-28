@@ -134,7 +134,7 @@ class Runner:
 
     # -- generation (GSM8K) --------------------------------------------------
 
-    def _eval_gen(self, c: Condition, max_new_tokens: int = 1024):
+    def _eval_gen(self, c: Condition, max_new_tokens: int = 1536):
         task = self.task
         tpl = task.templates[c.template]
         demos = P.permute(P.sample_demos(task.train, c.k, c.demo_seed, self.balanced), c.perm_seed)
