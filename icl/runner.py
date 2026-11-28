@@ -18,7 +18,7 @@ import numpy as np
 from tqdm import tqdm
 
 from . import prompts as P
-from .metrics import batch_calibrate, calibrate, macro_f1
+from .metrics import batch_calibrate, calibrate, extract_number, macro_f1, same_number
 from .tasks import ClassificationTask
 
 EXPERIMENTS = ["shots", "labels", "order", "template", "method"]
@@ -55,12 +55,17 @@ def build_conditions(exp: str, task, shots: list[int], k: int, seeds: int, perms
         return out
     if exp == "labels":
         out = [Condition(exp, 0, "gold", 0, 0)]  # zero-shot reference
-        return out + [Condition(exp, k, m, 0, s) for m in P.LABEL_MODES for s in S]
+        modes = P.GEN_MODES if is_generative(task) else P.LABEL_MODES
+        return out + [Condition(exp, k, m, 0, s) for m in modes for s in S]
     if exp == "order":
         return [Condition(exp, k, "gold", 0, s, p) for s in S for p in range(perms)]
     if exp == "template":
         return [Condition(exp, k, "gold", t, s) for t in range(len(task.templates)) for s in S]
     raise ValueError(exp)
+
+
+def is_generative(task) -> bool:
+    return "gold" in task.test[0]
 
 
 def _slug(name: str) -> str:
@@ -101,7 +106,8 @@ class Runner:
         rows = []
         for cond in tqdm(todo, desc=f"{self.task.name}/{cond_exp(conditions)}/{_slug(self.model_name)}"):
             t0 = time.time()
-            row, preds = self._eval_cls(cond)
+            evaluate = self._eval_gen if is_generative(self.task) else self._eval_cls
+            row, preds = evaluate(cond)
             row = {"model": self.model_name, "task": self.task.name, **asdict(cond), **row,
                    "seconds": round(time.time() - t0, 1), "condition": cond.key()}
             self._append_csv(summary_path, row)
@@ -125,6 +131,30 @@ class Runner:
     def _too_long(self, prompts: list[str], reserve: int) -> tuple[bool, float]:
         lens = [self.model.n_tokens(p) for p in prompts]
         return max(lens) + reserve > self.model.max_len, float(np.mean(lens))
+
+    # -- generation (GSM8K) --------------------------------------------------
+
+    def _eval_gen(self, c: Condition, max_new_tokens: int = 512):
+        task = self.task
+        tpl = task.templates[c.template]
+        demos = P.permute(P.sample_demos(task.train, c.k, c.demo_seed, self.balanced), c.perm_seed)
+        if c.mode == "random":
+            demos = P.wrong_answers(demos, task.train, c.demo_seed)
+        prompts = [P.build_gen_prompt(tpl, demos, x) for x in task.test]
+
+        too_long, mean_len = self._too_long(prompts, reserve=max_new_tokens + 64)
+        if too_long:
+            return {"status": "too_long", "mean_prompt_tokens": round(mean_len)}, []
+
+        outputs = self.model.generate_batch(prompts, max_new_tokens)
+        preds = []
+        for i, (x, text) in enumerate(zip(task.test, outputs)):
+            pred = extract_number(text)
+            preds.append({"idx": i, "gold": x["gold"], "pred": pred,
+                          "correct": same_number(pred, x["gold"]), "output": text})
+        row = {"status": "ok", "n": len(preds), "acc": _mean([p["correct"] for p in preds]),
+               "mean_prompt_tokens": round(mean_len)}
+        return row, preds
 
     # -- classification ------------------------------------------------------
 

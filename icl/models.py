@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 
 import numpy as np
+from tqdm import tqdm
 
 
 class HFModel:
@@ -84,6 +85,27 @@ class HFModel:
             gen = self.model.generate(**enc, max_new_tokens=budget, do_sample=False,
                                       pad_token_id=self.tok.pad_token_id)
         return self.tok.decode(gen[0, enc.input_ids.shape[1]:], skip_special_tokens=True)
+
+    def generate_batch(self, prompts: list[str], max_new_tokens: int = 512) -> list[str]:
+        """Greedy generation for a list of prompts; returns only the new text."""
+        torch = self.torch
+        if self.has_chat_template:
+            texts = [self.tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False,
+                                                  add_generation_prompt=True, enable_thinking=False)
+                     for p in prompts]
+        else:
+            texts = prompts
+        self.tok.padding_side = "left"  # generation continues from the right edge
+        outputs = []
+        for b in tqdm(range(0, len(texts), self.batch_size), desc="generate", leave=False):
+            enc = self.tok(texts[b : b + self.batch_size], return_tensors="pt", padding=True,
+                           add_special_tokens=not self.has_chat_template).to(self.device)
+            with torch.no_grad():
+                gen = self.model.generate(input_ids=enc.input_ids, attention_mask=enc.attention_mask,
+                                          max_new_tokens=max_new_tokens, do_sample=False,
+                                          pad_token_id=self.tok.pad_token_id)
+            outputs += self.tok.batch_decode(gen[:, enc.input_ids.shape[1]:], skip_special_tokens=True)
+        return outputs
 
     def n_tokens(self, text: str) -> int:
         return len(self.encode(text))

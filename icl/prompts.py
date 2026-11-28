@@ -102,3 +102,32 @@ def build_cls_prompt(
 
 def cls_choices(verbalizers: list[str]) -> list[str]:
     return [Template.render_label(v) for v in verbalizers]
+
+
+# ----------------------------------------------------------------------------
+# Generative tasks (GSM8K): demos are solved examples, the model writes the answer
+# ----------------------------------------------------------------------------
+
+GEN_MODES = ["gold", "random"]  # random = each demo shows another problem's solution
+
+GEN_INSTRUCTION = ("Solve the last problem step by step. "
+                   "End with '#### ' followed by the final number.")
+
+
+def wrong_answers(demos: list[dict], pool: list[dict], seed: int) -> list[dict]:
+    """Keep each demo question but pair it with a solution (taken from another
+    pool example) whose final number is different."""
+    rng = random.Random(20_000 + seed)
+    out = []
+    for d in demos:
+        other = rng.choice(pool)
+        while other["gold"] == d["gold"]:
+            other = rng.choice(pool)
+        out.append({**d, "answer": other["answer"]})
+    return out
+
+
+def build_gen_prompt(template: Template, demos: list[dict], query: dict) -> str:
+    parts = [template.render_input(d) + template.render_label(d["answer"]) for d in demos]
+    parts.append(template.render_input(query))
+    return GEN_INSTRUCTION + template.sep + template.sep.join(parts)

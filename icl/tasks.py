@@ -11,6 +11,7 @@ Every example is ``{"text": str, "label": int}``. Two offline synthetic tasks
 from __future__ import annotations
 
 import random
+import re
 from dataclasses import dataclass, field
 
 # Label words for the "abstract labels" condition (Min et al. 2022): semantically
@@ -57,6 +58,11 @@ class ClassificationTask:
 # --------------------------------------------------------------------------
 
 TEMPLATES: dict[str, list[Template]] = {
+    "gsm8k": [
+        Template("Question: {question}\nAnswer:", []),  # no label words: the model writes the answer
+        Template("Problem: {question}\nSolution:", []),
+        Template("Q: {question}\nA:", []),
+    ],
     "sst2": [
         Template("Review: {text}\nSentiment:", ["negative", "positive"]),
         Template("{text} It was", ["terrible", "great"]),
@@ -137,7 +143,22 @@ def _load_text_cls(candidates, aliases: dict[str, int]):
     raise RuntimeError("Could not load any mirror:\n  " + "\n  ".join(errors))
 
 
+def _load_gsm8k():
+    ds = _hf("openai/gsm8k", "main")  # train: demo pool, test: evaluation
+
+    def conv(split):
+        out = []
+        for r in ds[split]:
+            solution = re.sub(r"<<.*?>>", "", r["answer"]).strip()  # drop calculator tags
+            gold = r["answer"].split("####")[-1].strip().replace(",", "")
+            out.append({"question": r["question"], "answer": solution, "gold": gold})
+        return out
+
+    return conv("train"), conv("test")
+
+
 LOADERS = {
+    "gsm8k": _load_gsm8k,
     # GLUE test labels are hidden -> sst2 is evaluated on its validation split (872)
     "sst2": lambda: _load_text_cls([("nyu-mll/glue", "sst2", "sentence", "label")],
                                    {"negative": 0, "positive": 1}),
