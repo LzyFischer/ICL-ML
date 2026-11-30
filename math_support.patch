@@ -1,0 +1,202 @@
+diff -ruN a/icl/metrics.py b/icl/metrics.py
+--- a/icl/metrics.py	2026-11-30 20:45:34.872171458 +0000
++++ b/icl/metrics.py	2026-11-30 21:06:37.083519912 +0000
+@@ -48,3 +48,71 @@
+ 
+ def same_number(pred: str | None, gold: str) -> bool:
+     return pred is not None and abs(float(pred) - float(gold)) < 1e-6
++
++
++# ----------------------------------------------------------------------------
++# MATH (Hendrycks et al. 2021): final answers are LaTeX expressions in \boxed{}
++# ----------------------------------------------------------------------------
++
++
++def last_boxed(text: str) -> str | None:
++    """Content of the last ``\\boxed{...}`` in ``text`` (brace-matched)."""
++    i = text.rfind("\\boxed")
++    j = text.find("{", i) if i >= 0 else -1
++    if j < 0:
++        return None
++    depth = 0
++    for k in range(j, len(text)):
++        if text[k] == "{":
++            depth += 1
++        elif text[k] == "}":
++            depth -= 1
++            if depth == 0:
++                return text[j + 1 : k]
++    return None  # unbalanced braces (e.g. generation was cut off)
++
++
++def extract_boxed(text: str) -> str | None:
++    """The model's final answer: the last \\boxed{} before it starts a new problem."""
++    text = re.split(r"\n\s*(?:Question|Problem|Q):", text)[0]
++    return last_boxed(text)
++
++
++def normalize_math(s: str) -> str:
++    """Light normalisation so that trivially different spellings of the same
++    answer compare equal (spacing, \\dfrac vs \\frac, units, ``x=3`` vs ``3``)."""
++    s = s.strip().rstrip(".")
++    s = re.sub(r"\\text\{([^{}]*)\}", r"\1", s)          # \text{cm} -> cm
++    s = re.sub(r"(?<!\\)\\[!,;: ]", "", s)  # LaTeX spacing (but keep the row separator \\\\ of matrices)
++    for junk in ["\\left", "\\right", "\\$", "$", "\\%", "%", "^\\circ", "^{\\circ}", "\\degree"]:
++        s = s.replace(junk, "")
++    s = s.replace("dfrac", "frac").replace("tfrac", "frac")
++    s = re.sub(r"\\frac(\d)(\d)", r"\\frac{\1}{\2}", s)  # \frac12 -> \frac{1}{2}
++    s = re.sub(r"\\sqrt(\d)", r"\\sqrt{\1}", s)
++    s = re.sub(r"\s+", "", s)
++    m = re.fullmatch(r"[A-Za-z]=(.+)", s)                  # "x=5" -> "5"
++    if m:
++        s = m.group(1)
++    return s
++
++
++def _to_float(s: str) -> float | None:
++    if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?", s):  # 1,000 -> 1000 (tuples like 1,2 are untouched)
++        s = s.replace(",", "")
++    m = re.fullmatch(r"(-?)\\frac\{(\d+)\}\{(\d+)\}", s)
++    if m and int(m.group(3)) != 0:
++        return (-1 if m.group(1) else 1) * int(m.group(2)) / int(m.group(3))
++    try:
++        return float(s)
++    except ValueError:
++        return None
++
++
++def same_math(pred: str | None, gold: str) -> bool:
++    if pred is None:
++        return False
++    a, b = normalize_math(pred), normalize_math(gold)
++    if a == b:
++        return True
++    fa, fb = _to_float(a), _to_float(b)
++    return fa is not None and fb is not None and abs(fa - fb) < 1e-6
+diff -ruN a/icl/prompts.py b/icl/prompts.py
+--- a/icl/prompts.py	2026-11-30 20:45:34.872233700 +0000
++++ b/icl/prompts.py	2026-11-30 21:06:37.084255128 +0000
+@@ -130,4 +130,4 @@
+ def build_gen_prompt(template: Template, demos: list[dict], query: dict) -> str:
+     parts = [template.render_input(d) + template.render_label(d["answer"]) for d in demos]
+     parts.append(template.render_input(query))
+-    return GEN_INSTRUCTION + template.sep + template.sep.join(parts)
++    return (template.instruction or GEN_INSTRUCTION) + template.sep + template.sep.join(parts)
+diff -ruN a/icl/runner.py b/icl/runner.py
+--- a/icl/runner.py	2026-11-30 20:45:34.872286579 +0000
++++ b/icl/runner.py	2026-11-30 21:06:37.084837807 +0000
+@@ -18,7 +18,8 @@
+ from tqdm import tqdm
+ 
+ from . import prompts as P
+-from .metrics import batch_calibrate, calibrate, extract_number, macro_f1, same_number
++from .metrics import (batch_calibrate, calibrate, extract_boxed, extract_number, macro_f1, same_math,
++                      same_number)
+ from .tasks import ClassificationTask
+ 
+ EXPERIMENTS = ["shots", "labels", "order", "template", "method"]
+@@ -147,11 +148,12 @@
+             return {"status": "too_long", "mean_prompt_tokens": round(mean_len)}, []
+ 
+         outputs = self.model.generate_batch(prompts, max_new_tokens)
++        extract, same = (extract_boxed, same_math) if task.name.startswith("math") else (extract_number, same_number)
+         preds = []
+         for i, (x, text) in enumerate(zip(task.test, outputs)):
+-            pred = extract_number(text)
++            pred = extract(text)
+             preds.append({"idx": i, "gold": x["gold"], "pred": pred,
+-                          "correct": same_number(pred, x["gold"]), "output": text})
++                          "correct": same(pred, x["gold"]), "output": text})
+         row = {"status": "ok", "n": len(preds), "acc": _mean([p["correct"] for p in preds]),
+                "mean_prompt_tokens": round(mean_len)}
+         return row, preds
+diff -ruN a/icl/tasks.py b/icl/tasks.py
+--- a/icl/tasks.py	2026-11-30 20:45:34.872324220 +0000
++++ b/icl/tasks.py	2026-11-30 21:06:37.084982649 +0000
+@@ -4,7 +4,8 @@
+ 
+     sst2, cr, subj   (2 labels)     trec, emotion   (6 labels)     ag_news   (4 labels)
+ 
+-Every example is ``{"text": str, "label": int}``. Two offline synthetic tasks
++Every example is ``{"text": str, "label": int}``. The generative tasks ``gsm8k`` and ``math500``
++(analysis experiments only) use ``{"question", "answer", "gold"}`` instead. Two offline synthetic tasks
+ (``synthetic``, ``synthetic2``) are used by the tests and need no download.
+ """
+ 
+@@ -14,6 +15,8 @@
+ import re
+ from dataclasses import dataclass, field
+ 
++from .metrics import last_boxed
++
+ # Label words for the "abstract labels" condition (Min et al. 2022): semantically
+ # empty, so the model can only use them if it learns the mapping in context.
+ ABSTRACT_LABELS = ["foo", "bar", "baz", "qux", "zap", "wug"]
+@@ -26,6 +29,7 @@
+     input_fmt: str
+     verbalizers: list[str]
+     sep: str = "\n\n"
++    instruction: str = ""  # generative tasks only; empty -> prompts.GEN_INSTRUCTION (GSM8K style)
+ 
+     def render_input(self, ex: dict) -> str:
+         return self.input_fmt.format(**ex)
+@@ -57,12 +61,19 @@
+ # Templates (3 per task; template 0 is the default)
+ # --------------------------------------------------------------------------
+ 
++MATH_INSTRUCTION = "Solve the last problem step by step. Put the final answer in \\boxed{}."
++
+ TEMPLATES: dict[str, list[Template]] = {
+     "gsm8k": [
+         Template("Question: {question}\nAnswer:", []),  # no label words: the model writes the answer
+         Template("Problem: {question}\nSolution:", []),
+         Template("Q: {question}\nA:", []),
+     ],
++    "math500": [
++        Template("Problem: {question}\nSolution:", [], instruction=MATH_INSTRUCTION),
++        Template("Question: {question}\nAnswer:", [], instruction=MATH_INSTRUCTION),
++        Template("Q: {question}\nA:", [], instruction=MATH_INSTRUCTION),
++    ],
+     "sst2": [
+         Template("Review: {text}\nSentiment:", ["negative", "positive"]),
+         Template("{text} It was", ["terrible", "great"]),
+@@ -157,8 +168,39 @@
+     return conv("train"), conv("test")
+ 
+ 
++MATH_SUBJECTS = ["algebra", "counting_and_probability", "geometry", "intermediate_algebra",
++                 "number_theory", "prealgebra", "precalculus"]
++
++
++def _level(x) -> int | None:
++    m = re.search(r"\d", str(x))  # "Level 3" -> 3 (MATH-500 already has ints); "Level ?" -> None
++    return int(m.group()) if m else None
++
++
++def _load_math500(max_demo_chars: int = 1500):
++    """Test set: HuggingFaceH4/MATH-500 (500 problems, final answer in ``answer``).
++    Demo pool: the MATH train split (EleutherAI/hendrycks_math, 7500 problems), minus any problem that also
++    appears in MATH-500, and minus solutions longer than ``max_demo_chars`` characters so that k demos fit in
++    the context."""
++    test, seen = [], set()
++    for r in _hf("HuggingFaceH4/MATH-500")["test"]:
++        seen.add(" ".join(r["problem"].split()))
++        test.append({"question": r["problem"].strip(), "answer": r["solution"].strip(), "gold": r["answer"].strip(),
++                     "level": _level(r["level"]), "type": r["subject"]})
++    train = []
++    for subject in MATH_SUBJECTS:
++        for r in _hf("EleutherAI/hendrycks_math", subject)["train"]:
++            gold = last_boxed(r["solution"])
++            if gold is None or len(r["solution"]) > max_demo_chars or " ".join(r["problem"].split()) in seen:
++                continue
++            train.append({"question": r["problem"].strip(), "answer": r["solution"].strip(), "gold": gold,
++                          "level": _level(r["level"]), "type": r["type"]})
++    return train, test
++
++
+ LOADERS = {
+     "gsm8k": _load_gsm8k,
++    "math500": _load_math500,
+     # GLUE test labels are hidden -> sst2 is evaluated on its validation split (872)
+     "sst2": lambda: _load_text_cls([("nyu-mll/glue", "sst2", "sentence", "label")],
+                                    {"negative": 0, "positive": 1}),

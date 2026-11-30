@@ -4,7 +4,8 @@ Only short-text classification tasks with few labels, so everything runs fast:
 
     sst2, cr, subj   (2 labels)     trec, emotion   (6 labels)     ag_news   (4 labels)
 
-Every example is ``{"text": str, "label": int}``. Two offline synthetic tasks
+Every example is ``{"text": str, "label": int}``. The generative tasks ``gsm8k`` and ``math500``
+(analysis experiments only) use ``{"question", "answer", "gold"}`` instead. Two offline synthetic tasks
 (``synthetic``, ``synthetic2``) are used by the tests and need no download.
 """
 
@@ -13,6 +14,8 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass, field
+
+from .metrics import last_boxed
 
 # Label words for the "abstract labels" condition (Min et al. 2022): semantically
 # empty, so the model can only use them if it learns the mapping in context.
@@ -26,6 +29,7 @@ class Template:
     input_fmt: str
     verbalizers: list[str]
     sep: str = "\n\n"
+    instruction: str = ""  # generative tasks only; empty -> prompts.GEN_INSTRUCTION (GSM8K style)
 
     def render_input(self, ex: dict) -> str:
         return self.input_fmt.format(**ex)
@@ -57,11 +61,18 @@ class ClassificationTask:
 # Templates (3 per task; template 0 is the default)
 # --------------------------------------------------------------------------
 
+MATH_INSTRUCTION = "Solve the last problem step by step. Put the final answer in \\boxed{}."
+
 TEMPLATES: dict[str, list[Template]] = {
     "gsm8k": [
         Template("Question: {question}\nAnswer:", []),  # no label words: the model writes the answer
         Template("Problem: {question}\nSolution:", []),
         Template("Q: {question}\nA:", []),
+    ],
+    "math500": [
+        Template("Problem: {question}\nSolution:", [], instruction=MATH_INSTRUCTION),
+        Template("Question: {question}\nAnswer:", [], instruction=MATH_INSTRUCTION),
+        Template("Q: {question}\nA:", [], instruction=MATH_INSTRUCTION),
     ],
     "sst2": [
         Template("Review: {text}\nSentiment:", ["negative", "positive"]),
@@ -157,8 +168,39 @@ def _load_gsm8k():
     return conv("train"), conv("test")
 
 
+MATH_SUBJECTS = ["algebra", "counting_and_probability", "geometry", "intermediate_algebra",
+                 "number_theory", "prealgebra", "precalculus"]
+
+
+def _level(x) -> int | None:
+    m = re.search(r"\d", str(x))  # "Level 3" -> 3 (MATH-500 already has ints); "Level ?" -> None
+    return int(m.group()) if m else None
+
+
+def _load_math500(max_demo_chars: int = 1500):
+    """Test set: HuggingFaceH4/MATH-500 (500 problems, final answer in ``answer``).
+    Demo pool: the MATH train split (EleutherAI/hendrycks_math, 7500 problems), minus any problem that also
+    appears in MATH-500, and minus solutions longer than ``max_demo_chars`` characters so that k demos fit in
+    the context."""
+    test, seen = [], set()
+    for r in _hf("HuggingFaceH4/MATH-500")["test"]:
+        seen.add(" ".join(r["problem"].split()))
+        test.append({"question": r["problem"].strip(), "answer": r["solution"].strip(), "gold": r["answer"].strip(),
+                     "level": _level(r["level"]), "type": r["subject"]})
+    train = []
+    for subject in MATH_SUBJECTS:
+        for r in _hf("EleutherAI/hendrycks_math", subject)["train"]:
+            gold = last_boxed(r["solution"])
+            if gold is None or len(r["solution"]) > max_demo_chars or " ".join(r["problem"].split()) in seen:
+                continue
+            train.append({"question": r["problem"].strip(), "answer": r["solution"].strip(), "gold": gold,
+                          "level": _level(r["level"]), "type": r["type"]})
+    return train, test
+
+
 LOADERS = {
     "gsm8k": _load_gsm8k,
+    "math500": _load_math500,
     # GLUE test labels are hidden -> sst2 is evaluated on its validation split (872)
     "sst2": lambda: _load_text_cls([("nyu-mll/glue", "sst2", "sentence", "label")],
                                    {"negative": 0, "positive": 1}),

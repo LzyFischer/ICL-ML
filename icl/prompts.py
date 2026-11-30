@@ -130,4 +130,4 @@ def wrong_answers(demos: list[dict], pool: list[dict], seed: int) -> list[dict]:
 def build_gen_prompt(template: Template, demos: list[dict], query: dict) -> str:
     parts = [template.render_input(d) + template.render_label(d["answer"]) for d in demos]
     parts.append(template.render_input(query))
-    return GEN_INSTRUCTION + template.sep + template.sep.join(parts)
+    return (template.instruction or GEN_INSTRUCTION) + template.sep + template.sep.join(parts)

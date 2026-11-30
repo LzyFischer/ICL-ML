@@ -18,7 +18,8 @@ import numpy as np
 from tqdm import tqdm
 
 from . import prompts as P
-from .metrics import batch_calibrate, calibrate, extract_number, macro_f1, same_number
+from .metrics import (batch_calibrate, calibrate, extract_boxed, extract_number, macro_f1, same_math,
+                      same_number)
 from .tasks import ClassificationTask
 
 EXPERIMENTS = ["shots", "labels", "order", "template", "method"]
@@ -147,11 +148,12 @@ class Runner:
             return {"status": "too_long", "mean_prompt_tokens": round(mean_len)}, []
 
         outputs = self.model.generate_batch(prompts, max_new_tokens)
+        extract, same = (extract_boxed, same_math) if task.name.startswith("math") else (extract_number, same_number)
         preds = []
         for i, (x, text) in enumerate(zip(task.test, outputs)):
-            pred = extract_number(text)
+            pred = extract(text)
             preds.append({"idx": i, "gold": x["gold"], "pred": pred,
-                          "correct": same_number(pred, x["gold"]), "output": text})
+                          "correct": same(pred, x["gold"]), "output": text})
         row = {"status": "ok", "n": len(preds), "acc": _mean([p["correct"] for p in preds]),
                "mean_prompt_tokens": round(mean_len)}
         return row, preds
