@@ -1,0 +1,12 @@
+model,task,exp,k,mode,template,demo_seed,perm_seed,status,n,acc,acc_cal,acc_bc,macro_f1,acc_flip,majority_pred_frac,f1,llm_frac,selector_prompts,selector_tokens,dropped_demos,mean_prompt_tokens,seconds,condition
+Qwen/Qwen3.5-2B,hotpotqa,labels,0,gold,0,0,,ok,500,0.446,,,,,,0.5943420824789246,,,,,1425,38.5,"{""demo_seed"": 0, ""exp"": ""labels"", ""k"": 0, ""mode"": ""gold"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,gold,0,0,,ok,500,0.482,,,,,,0.6186726260094682,,,,,12605,84.2,"{""demo_seed"": 0, ""exp"": ""labels"", ""k"": 8, ""mode"": ""gold"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,gold,0,1,,ok,500,0.454,,,,,,0.5988991772360194,,,,,12926,79.2,"{""demo_seed"": 1, ""exp"": ""labels"", ""k"": 8, ""mode"": ""gold"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,gold,0,2,,ok,500,0.472,,,,,,0.6138104807473228,,,,,11496,80.3,"{""demo_seed"": 2, ""exp"": ""labels"", ""k"": 8, ""mode"": ""gold"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,gold,0,3,,ok,500,0.442,,,,,,0.5832513176881599,,,,,12419,78.6,"{""demo_seed"": 3, ""exp"": ""labels"", ""k"": 8, ""mode"": ""gold"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,gold,0,4,,ok,500,0.466,,,,,,0.6075221209589631,,,,,12177,87.1,"{""demo_seed"": 4, ""exp"": ""labels"", ""k"": 8, ""mode"": ""gold"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,random,0,0,,ok,500,0.434,,,,,,0.5698149540517963,,,,,12624,84.8,"{""demo_seed"": 0, ""exp"": ""labels"", ""k"": 8, ""mode"": ""random"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,random,0,1,,ok,500,0.44,,,,,,0.5792620920989342,,,,,12936,80.6,"{""demo_seed"": 1, ""exp"": ""labels"", ""k"": 8, ""mode"": ""random"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,random,0,2,,ok,500,0.44,,,,,,0.5743968684337105,,,,,11506,79.8,"{""demo_seed"": 2, ""exp"": ""labels"", ""k"": 8, ""mode"": ""random"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,random,0,3,,ok,500,0.442,,,,,,0.5696544441912863,,,,,12421,79.0,"{""demo_seed"": 3, ""exp"": ""labels"", ""k"": 8, ""mode"": ""random"", ""perm_seed"": null, ""template"": 0}"
+Qwen/Qwen3.5-2B,hotpotqa,labels,8,random,0,4,,ok,500,0.454,,,,,,0.5845546365914785,,,,,12174,86.8,"{""demo_seed"": 4, ""exp"": ""labels"", ""k"": 8, ""mode"": ""random"", ""perm_seed"": null, ""template"": 0}"

@@ -54,6 +54,9 @@ def parse_args(argv=None):
     p.add_argument("--pool-size", type=int, default=5000, help="cap on the demonstration pool")
     p.add_argument("--embedder", default="sentence-transformers/all-MiniLM-L6-v2", help="or 'hash' (offline)")
     # hardware
+    p.add_argument("--backend", choices=["hf", "vllm"], default="hf",
+                   help="vllm: generation only (gsm8k, hotpotqa*), much faster for long prompts")
+    p.add_argument("--max-len", type=int, default=32768, help="context limit for --backend vllm")
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--device", default=None)
     p.add_argument("--dtype", default="auto", help="auto | bfloat16 | float16 | float32")
@@ -62,7 +65,14 @@ def parse_args(argv=None):
 
 def main(argv=None):
     a = parse_args(argv)
-    model = HFModel(a.model, batch_size=a.batch_size, device=a.device, dtype=a.dtype)
+    if a.backend == "vllm":
+        if a.exp == "method":
+            sys.exit("--backend vllm only supports the analysis experiments on generative tasks")
+        from icl.models import VLLMModel
+
+        model = VLLMModel(a.model, max_len=a.max_len)
+    else:
+        model = HFModel(a.model, batch_size=a.batch_size, device=a.device, dtype=a.dtype)
     if a.exp == "method":
         return main_method(a, model)
     for name in a.task:

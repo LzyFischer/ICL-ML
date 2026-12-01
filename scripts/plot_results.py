@@ -43,6 +43,13 @@ def load(results: Path) -> pd.DataFrame:
     return df
 
 
+def _ylabel(task: str, metric: str) -> str:
+    """HotpotQA stores exact match in the ``acc`` column and token F1 in ``f1``."""
+    if str(task).startswith("hotpotqa"):
+        return {"acc": "exact match", "f1": "answer F1"}.get(metric, metric)
+    return metric
+
+
 def colors_for(models) -> dict:
     return {m: PALETTE[i % len(PALETTE)] for i, m in enumerate(sorted(models))}
 
@@ -78,7 +85,7 @@ def plot_shots(df, out, metric):
         ax.set_xticks(ks, [str(k) for k in ks])
         ax.set_title(t)
         ax.set_xlabel("# demonstrations (k)")
-        ax.set_ylabel(metric)
+        ax.set_ylabel(_ylabel(t, metric))
     _finish(fig, axes, out / f"shots_{metric}.png")
 
 
@@ -99,7 +106,7 @@ def _grouped_bars(df, out, exp, metric, xcol, xorder, xlabel):
         ax.set_xticks(np.arange(len(cats)), cats, rotation=20, ha="right")
         ax.set_title(t)
         ax.set_xlabel(xlabel)
-        ax.set_ylabel(metric)
+        ax.set_ylabel(_ylabel(t, metric))
         ax.grid(axis="x", visible=False)
     _finish(fig, axes, out / f"{exp}_{metric}.png")
 
@@ -134,7 +141,7 @@ def plot_order(df, out, metric):
                 ax.hlines(v.mean(), x0 - 0.08, x0 + 0.08, color=INK, lw=1.5)
         ax.set_xticks(range(len(models)), models, rotation=20, ha="right")
         ax.set_title(f"{t}: each dot = one ordering")
-        ax.set_ylabel(metric)
+        ax.set_ylabel(_ylabel(t, metric))
         ax.grid(axis="x", visible=False)
     _finish(fig, axes, out / f"order_{metric}.png")
 
@@ -192,7 +199,7 @@ def plot_method_orders(df, out, metric):
             ax.hlines(v.mean(), i - 0.25, i + 0.25, color=INK, lw=1.5)
         ax.set_xticks(range(len(methods)), methods, rotation=30, ha="right")
         ax.set_title(f"{t}: each dot = one demo order")
-        ax.set_ylabel(metric)
+        ax.set_ylabel(_ylabel(t, metric))
         ax.grid(axis="x", visible=False)
     _finish(fig, axes, out / f"method_orders_{metric}.png")
 
@@ -272,7 +279,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--results", default="results")
     p.add_argument("--out", default="figures")
-    p.add_argument("--metric", default="acc", help="acc | acc_cal | acc_bc | macro_f1")
+    p.add_argument("--metric", default="acc", help="acc | acc_cal | acc_bc | macro_f1 | f1 (HotpotQA answer F1)")
     p.add_argument("--rule-log", default=None, help="log.jsonl from optimize_rules.py -> rule_opt_curve.png")
     a = p.parse_args()
     out = Path(a.out)
@@ -290,7 +297,8 @@ def main():
         elif exp == "shots":
             plot_shots(d, out, metric)
         elif exp == "labels":
-            _grouped_bars(labels_frame(d), out, exp, "acc", "cond", MODE_ORDER["labels"], "demonstration labels")
+            _grouped_bars(labels_frame(d), out, exp, "f1" if metric == "f1" else "acc", "cond",
+                          MODE_ORDER["labels"], "demonstration labels")
         elif exp == "order":
             plot_order(d, out, metric)
         elif exp == "template":

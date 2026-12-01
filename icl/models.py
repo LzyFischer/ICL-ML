@@ -163,6 +163,50 @@ class HFModel:
         return scores
 
 
+class VLLMModel:
+    """vLLM offline engine, generation only (generative tasks such as GSM8K and
+    HotpotQA). Much faster than HFModel for long prompts; conditions whose
+    queries share the same demos also reuse the cached prefix."""
+
+    def __init__(self, name: str, max_len: int = 32768, gpu_mem: float = 0.88):
+        from transformers import AutoTokenizer
+        from vllm import LLM
+
+        self.name = name
+        self.max_len = max_len
+        self.tok = AutoTokenizer.from_pretrained(name)
+        kwargs = dict(model=name, max_model_len=max_len, gpu_memory_utilization=gpu_mem, seed=0,
+                      enable_prefix_caching=True)  # queries of one condition share their demos
+        try:  # text only: do not reserve room for images / video
+            self.llm = LLM(limit_mm_per_prompt={"image": 0, "video": 0}, **kwargs)
+        except (TypeError, ValueError):
+            self.llm = LLM(**kwargs)
+
+    @property
+    def has_chat_template(self) -> bool:
+        return bool(getattr(self.tok, "chat_template", None))
+
+    def n_tokens(self, text: str) -> int:
+        return len(self.tok(text).input_ids)
+
+    def generate_batch(self, prompts: list[str], max_new_tokens: int = 512) -> list[str]:
+        from vllm import SamplingParams
+
+        if self.has_chat_template:
+            texts = [self.tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False,
+                                                  add_generation_prompt=True, enable_thinking=False)
+                     for p in prompts]
+        else:
+            texts = prompts
+        ids = self.tok(texts, add_special_tokens=not self.has_chat_template).input_ids
+        outs = self.llm.generate([{"prompt_token_ids": i} for i in ids],
+                                 SamplingParams(temperature=0.0, max_tokens=max_new_tokens), use_tqdm=False)
+        return [o.outputs[0].text for o in outs]
+
+    def score_choices(self, *args, **kwargs):
+        raise NotImplementedError("VLLMModel only generates; use --backend hf for classification tasks")
+
+
 class APIModel:
     """OpenAI-compatible chat endpoint (OpenAI, DeepSeek, a local ``vllm serve``, ...)."""
 

@@ -57,7 +57,16 @@ class ClassificationTask:
 # Templates (3 per task; template 0 is the default)
 # --------------------------------------------------------------------------
 
+_HOTPOT_TEMPLATES = [  # {context} is the rendered paragraphs, one "[Title] text" per line
+    "Context:\n{context}\nQuestion: {question}\nAnswer:",
+    "Passages:\n{context}\nQ: {question}\nA:",
+    "{context}\n\nQuestion: {question}\nShort answer:",
+]
+
 TEMPLATES: dict[str, list[Template]] = {
+    # HotpotQA, distractor setting: all 10 paragraphs / only the gold paragraphs
+    "hotpotqa": [Template(t, []) for t in _HOTPOT_TEMPLATES],
+    "hotpotqa_gold": [Template(t, []) for t in _HOTPOT_TEMPLATES],
     "gsm8k": [
         Template("Question: {question}\nAnswer:", []),  # no label words: the model writes the answer
         Template("Problem: {question}\nSolution:", []),
@@ -157,7 +166,27 @@ def _load_gsm8k():
     return conv("train"), conv("test")
 
 
+def _load_hotpot(setting: str, pool: int = 5000):
+    """HotpotQA (distractor). Demo pool: a fixed random subset of train;
+    evaluation: the validation split (test answers are hidden)."""
+    def load():
+        from .hotpot import paragraphs
+
+        ds = _hf("hotpotqa/hotpot_qa", "distractor")
+        keep = sorted(random.Random(0).sample(range(len(ds["train"])), min(pool, len(ds["train"]))))
+
+        def conv(rows):
+            return [{"question": r["question"].strip(),
+                     "context": "\n".join(f"[{t}] {txt}" for t, txt in paragraphs(r, setting)),
+                     "answer": r["answer"].strip(), "gold": r["answer"].strip()} for r in rows]
+
+        return conv(ds["train"].select(keep)), conv(ds["validation"])
+    return load
+
+
 LOADERS = {
+    "hotpotqa": _load_hotpot("full"),
+    "hotpotqa_gold": _load_hotpot("gold"),
     "gsm8k": _load_gsm8k,
     # GLUE test labels are hidden -> sst2 is evaluated on its validation split (872)
     "sst2": lambda: _load_text_cls([("nyu-mll/glue", "sst2", "sentence", "label")],
