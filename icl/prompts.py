@@ -127,12 +127,7 @@ def wrong_answers(demos: list[dict], pool: list[dict], seed: int) -> list[dict]:
     return out
 
 
-QA_INSTRUCTION = ("Answer the last question using its context. Reply with the short answer only "
-                  "(a name, a few words, or yes/no), no explanation.")
-
-
-def build_gen_prompt(template: Template, demos: list[dict], query: dict,
-                     instruction: str = GEN_INSTRUCTION) -> str:
+def build_gen_prompt(template: Template, demos: list[dict], query: dict) -> str:
     parts = [template.render_input(d) + template.render_label(d["answer"]) for d in demos]
     parts.append(template.render_input(query))
-    return instruction + template.sep + template.sep.join(parts)
+    return (template.instruction or GEN_INSTRUCTION) + template.sep + template.sep.join(parts)
