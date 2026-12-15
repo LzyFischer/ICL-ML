@@ -4,7 +4,8 @@ Only short-text classification tasks with few labels, so everything runs fast:
 
     sst2, cr, subj   (2 labels)     trec, emotion   (6 labels)     ag_news   (4 labels)
 
-Every example is ``{"text": str, "label": int}``. Two offline synthetic tasks
+Every example is ``{"text": str, "label": int}``. The generative tasks ``gsm8k`` and ``math500``
+(analysis experiments only) use ``{"question", "answer", "gold"}`` instead. Two offline synthetic tasks
 (``synthetic``, ``synthetic2``) are used by the tests and need no download.
 """
 
@@ -13,6 +14,8 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass, field
+
+from .metrics import last_boxed
 
 # Label words for the "abstract labels" condition (Min et al. 2022): semantically
 # empty, so the model can only use them if it learns the mapping in context.
@@ -26,6 +29,7 @@ class Template:
     input_fmt: str
     verbalizers: list[str]
     sep: str = "\n\n"
+    instruction: str = ""  # generative tasks only; empty -> prompts.GEN_INSTRUCTION (GSM8K style)
 
     def render_input(self, ex: dict) -> str:
         return self.input_fmt.format(**ex)
@@ -57,20 +61,18 @@ class ClassificationTask:
 # Templates (3 per task; template 0 is the default)
 # --------------------------------------------------------------------------
 
-_HOTPOT_TEMPLATES = [  # {context} is the rendered paragraphs, one "[Title] text" per line
-    "Context:\n{context}\nQuestion: {question}\nAnswer:",
-    "Passages:\n{context}\nQ: {question}\nA:",
-    "{context}\n\nQuestion: {question}\nShort answer:",
-]
+MATH_INSTRUCTION = "Solve the last problem step by step. Put the final answer in \\boxed{}."
 
 TEMPLATES: dict[str, list[Template]] = {
-    # HotpotQA, distractor setting: all 10 paragraphs / only the gold paragraphs
-    "hotpotqa": [Template(t, []) for t in _HOTPOT_TEMPLATES],
-    "hotpotqa_gold": [Template(t, []) for t in _HOTPOT_TEMPLATES],
     "gsm8k": [
         Template("Question: {question}\nAnswer:", []),  # no label words: the model writes the answer
         Template("Problem: {question}\nSolution:", []),
         Template("Q: {question}\nA:", []),
+    ],
+    "math500": [
+        Template("Problem: {question}\nSolution:", [], instruction=MATH_INSTRUCTION),
+        Template("Question: {question}\nAnswer:", [], instruction=MATH_INSTRUCTION),
+        Template("Q: {question}\nA:", [], instruction=MATH_INSTRUCTION),
     ],
     "sst2": [
         Template("Review: {text}\nSentiment:", ["negative", "positive"]),
@@ -138,11 +140,18 @@ def _load_text_cls(candidates, aliases: dict[str, int]):
         except Exception as e:  # noqa: BLE001 - try the next mirror
             errors.append(f"{path}: {type(e).__name__}: {e}")
             continue
-        test_split = "test" if "test" in ds else "validation"
+        test_split = "validation" if "validation" in ds else "test"
         feat = ds["train"].features.get(label_col)
         names = list(feat.names) if hasattr(feat, "names") else None
-        if names is None and "label_text" in ds["train"].column_names:
-            names = [n for _, n in sorted({(r[label_col], r["label_text"]) for r in ds["train"]})]
+        if names is None:
+            text_col_name = label_col + "_text"
+            if text_col_name in ds["train"].column_names:
+                names = [
+                    n for _, n in sorted({
+                        (r[label_col], r[text_col_name])
+                        for r in ds["train"]
+                    })
+                ]
         remap = (lambda y: y) if names is None else {i: aliases[_norm_name(n)] for i, n in enumerate(names)}.__getitem__
 
         def conv(split):
@@ -166,37 +175,55 @@ def _load_gsm8k():
     return conv("train"), conv("test")
 
 
-def _load_hotpot(setting: str, pool: int = 5000):
-    """HotpotQA (distractor). Demo pool: a fixed random subset of train;
-    evaluation: the validation split (test answers are hidden)."""
-    def load():
-        from .hotpot import paragraphs
+MATH_SUBJECTS = ["algebra", "counting_and_probability", "geometry", "intermediate_algebra",
+                 "number_theory", "prealgebra", "precalculus"]
 
-        ds = _hf("hotpotqa/hotpot_qa", "distractor")
-        keep = sorted(random.Random(0).sample(range(len(ds["train"])), min(pool, len(ds["train"]))))
 
-        def conv(rows):
-            return [{"question": r["question"].strip(),
-                     "context": "\n".join(f"[{t}] {txt}" for t, txt in paragraphs(r, setting)),
-                     "answer": r["answer"].strip(), "gold": r["answer"].strip()} for r in rows]
+def _level(x) -> int | None:
+    m = re.search(r"\d", str(x))  # "Level 3" -> 3 (MATH-500 already has ints); "Level ?" -> None
+    return int(m.group()) if m else None
 
-        return conv(ds["train"].select(keep)), conv(ds["validation"])
-    return load
+
+def _load_math500(max_demo_chars: int = 1500):
+    """Test set: HuggingFaceH4/MATH-500 (500 problems, final answer in ``answer``).
+    Demo pool: the MATH train split (EleutherAI/hendrycks_math, 7500 problems), minus any problem that also
+    appears in MATH-500, and minus solutions longer than ``max_demo_chars`` characters so that k demos fit in
+    the context."""
+    test, seen = [], set()
+    for r in _hf("HuggingFaceH4/MATH-500")["test"]:
+        seen.add(" ".join(r["problem"].split()))
+        test.append({"question": r["problem"].strip(), "answer": r["solution"].strip(), "gold": r["answer"].strip(),
+                     "level": _level(r["level"]), "type": r["subject"]})
+    train = []
+    for subject in MATH_SUBJECTS:
+        for r in _hf("EleutherAI/hendrycks_math", subject)["train"]:
+            gold = last_boxed(r["solution"])
+            if gold is None or len(r["solution"]) > max_demo_chars or " ".join(r["problem"].split()) in seen:
+                continue
+            train.append({"question": r["problem"].strip(), "answer": r["solution"].strip(), "gold": gold,
+                          "level": _level(r["level"]), "type": r["type"]})
+    return train, test
 
 
 LOADERS = {
-    "hotpotqa": _load_hotpot("full"),
-    "hotpotqa_gold": _load_hotpot("gold"),
     "gsm8k": _load_gsm8k,
+    "math500": _load_math500,
     # GLUE test labels are hidden -> sst2 is evaluated on its validation split (872)
     "sst2": lambda: _load_text_cls([("nyu-mll/glue", "sst2", "sentence", "label")],
                                    {"negative": 0, "positive": 1}),
     "cr": lambda: _load_text_cls([("SetFit/CR", None, "text", "label")], {"negative": 0, "positive": 1}),
     "subj": lambda: _load_text_cls([("SetFit/subj", None, "text", "label")], {"objective": 0, "subjective": 1}),
     "trec": lambda: _load_text_cls(
-        [("CogComp/trec", None, "text", "coarse_label"), ("SetFit/TREC-QC", None, "text", "label_coarse")],
-        {"abbr": 0, "abbreviation": 0, "enty": 1, "entity": 1, "desc": 2, "description": 2,
-         "hum": 3, "human": 3, "loc": 4, "location": 4, "num": 5, "numeric": 5}),
+        [("SetFit/TREC-QC", None, "text", "label_coarse")],
+        {
+            "description and abstract concepts": 2,
+            "entities": 1,
+            "abbreviation": 0,
+            "human beings": 3,
+            "numeric values": 5,
+            "locations": 4,
+        },
+    ),
     "emotion": lambda: _load_text_cls(
         [("dair-ai/emotion", "split", "text", "label"), ("SetFit/emotion", None, "text", "label")],
         {"sadness": 0, "joy": 1, "love": 2, "anger": 3, "fear": 4, "surprise": 5}),
