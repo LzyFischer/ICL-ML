@@ -140,11 +140,18 @@ def _load_text_cls(candidates, aliases: dict[str, int]):
         except Exception as e:  # noqa: BLE001 - try the next mirror
             errors.append(f"{path}: {type(e).__name__}: {e}")
             continue
-        test_split = "test" if "test" in ds else "validation"
+        test_split = "validation" if "validation" in ds else "test"
         feat = ds["train"].features.get(label_col)
         names = list(feat.names) if hasattr(feat, "names") else None
-        if names is None and "label_text" in ds["train"].column_names:
-            names = [n for _, n in sorted({(r[label_col], r["label_text"]) for r in ds["train"]})]
+        if names is None:
+            text_col_name = label_col + "_text"
+            if text_col_name in ds["train"].column_names:
+                names = [
+                    n for _, n in sorted({
+                        (r[label_col], r[text_col_name])
+                        for r in ds["train"]
+                    })
+                ]
         remap = (lambda y: y) if names is None else {i: aliases[_norm_name(n)] for i, n in enumerate(names)}.__getitem__
 
         def conv(split):
@@ -207,9 +214,16 @@ LOADERS = {
     "cr": lambda: _load_text_cls([("SetFit/CR", None, "text", "label")], {"negative": 0, "positive": 1}),
     "subj": lambda: _load_text_cls([("SetFit/subj", None, "text", "label")], {"objective": 0, "subjective": 1}),
     "trec": lambda: _load_text_cls(
-        [("CogComp/trec", None, "text", "coarse_label"), ("SetFit/TREC-QC", None, "text", "label_coarse")],
-        {"abbr": 0, "abbreviation": 0, "enty": 1, "entity": 1, "desc": 2, "description": 2,
-         "hum": 3, "human": 3, "loc": 4, "location": 4, "num": 5, "numeric": 5}),
+        [("SetFit/TREC-QC", None, "text", "label_coarse")],
+        {
+            "description and abstract concepts": 2,
+            "entities": 1,
+            "abbreviation": 0,
+            "human beings": 3,
+            "numeric values": 5,
+            "locations": 4,
+        },
+    ),
     "emotion": lambda: _load_text_cls(
         [("dair-ai/emotion", "split", "text", "label"), ("SetFit/emotion", None, "text", "label")],
         {"sadness": 0, "joy": 1, "love": 2, "anger": 3, "fear": 4, "surprise": 5}),

@@ -75,7 +75,8 @@ def _slug(name: str) -> str:
 
 class Runner:
     def __init__(self, model, model_name: str, task: ClassificationTask, out_root: str | Path,
-                 balanced: bool = True, save_predictions: bool = True):
+                 balanced: bool = True, save_predictions: bool = True, max_new_tokens: int = 1536):
+        self.max_new_tokens = max_new_tokens  # generative tasks only
         self.model = model
         self.model_name = model_name
         self.task = task
@@ -135,8 +136,9 @@ class Runner:
 
     # -- generation (GSM8K) --------------------------------------------------
 
-    def _eval_gen(self, c: Condition, max_new_tokens: int = 1536):
+    def _eval_gen(self, c: Condition):
         task = self.task
+        max_new_tokens = self.max_new_tokens
         tpl = task.templates[c.template]
         demos = P.permute(P.sample_demos(task.train, c.k, c.demo_seed, self.balanced), c.perm_seed)
         if c.mode == "random":

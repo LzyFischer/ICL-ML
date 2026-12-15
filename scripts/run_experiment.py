@@ -45,6 +45,8 @@ def parse_args(argv=None):
     p.add_argument("--shots", type=int, nargs="+", default=[0, 1, 2, 4, 8, 16, 32], help="k values for --exp shots")
     p.add_argument("--seeds", type=int, default=5, help="independently sampled demo sets")
     p.add_argument("--perms", type=int, default=10, help="orderings per demo set (--exp order)")
+    p.add_argument("--max-new-tokens", type=int, default=1536,
+                   help="generation cap for generative tasks (gsm8k, math500); outputs cut off by it have no answer")
     # method comparison
     p.add_argument("--methods", nargs="+", default=ALL_METHODS)
     p.add_argument("--rules", default=None, help="learned rulebook (best_rules.txt); needed for llm_learned*")
@@ -69,7 +71,7 @@ def main(argv=None):
         task = load_task(name, n_test=a.n_test)
         conds = build_conditions(a.exp, task, shots=a.shots, k=a.k, seeds=a.seeds, perms=a.perms)
         print(f"== {name}: {len(task.test)} test examples, {len(conds)} conditions")
-        runner = Runner(model, a.model, task, a.out)
+        runner = Runner(model, a.model, task, a.out, max_new_tokens=a.max_new_tokens)
         runner.run(conds)
         print(f"   -> {runner.out_dir(a.exp) / 'summary.csv'}")
 
