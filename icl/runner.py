@@ -18,8 +18,8 @@ import numpy as np
 from tqdm import tqdm
 
 from . import prompts as P
-from .hotpot import clean_prediction, exact_match, f1_score
-from .metrics import batch_calibrate, calibrate, extract_number, macro_f1, same_number
+from .metrics import (batch_calibrate, calibrate, extract_boxed, extract_number, macro_f1, same_math,
+                      same_number)
 from .tasks import ClassificationTask
 
 EXPERIMENTS = ["shots", "labels", "order", "template", "method"]
@@ -28,7 +28,7 @@ EXPERIMENTS = ["shots", "labels", "order", "template", "method"]
 SUMMARY_FIELDS = [
     "model", "task", "exp", "k", "mode", "template", "demo_seed", "perm_seed", "status", "n",
     "acc", "acc_cal", "acc_bc", "macro_f1", "acc_flip", "majority_pred_frac",
-    "f1", "llm_frac", "selector_prompts", "selector_tokens", "dropped_demos",
+    "llm_frac", "selector_prompts", "selector_tokens", "dropped_demos",
     "mean_prompt_tokens", "seconds", "condition",
 ]
 
@@ -75,7 +75,8 @@ def _slug(name: str) -> str:
 
 class Runner:
     def __init__(self, model, model_name: str, task: ClassificationTask, out_root: str | Path,
-                 balanced: bool = True, save_predictions: bool = True):
+                 balanced: bool = True, save_predictions: bool = True, max_new_tokens: int = 1536):
+        self.max_new_tokens = max_new_tokens  # generative tasks only
         self.model = model
         self.model_name = model_name
         self.task = task
@@ -135,36 +136,26 @@ class Runner:
 
     # -- generation (GSM8K) --------------------------------------------------
 
-    def _eval_gen(self, c: Condition, max_new_tokens: int | None = None):
+    def _eval_gen(self, c: Condition):
         task = self.task
-        qa = task.name.startswith("hotpotqa")  # short-answer QA (EM / F1) vs. GSM8K (final number)
-        max_new_tokens = max_new_tokens or (32 if qa else 1536)
+        max_new_tokens = self.max_new_tokens
         tpl = task.templates[c.template]
         demos = P.permute(P.sample_demos(task.train, c.k, c.demo_seed, self.balanced), c.perm_seed)
         if c.mode == "random":
             demos = P.wrong_answers(demos, task.train, c.demo_seed)
-        instruction = P.QA_INSTRUCTION if qa else P.GEN_INSTRUCTION
-        prompts = [P.build_gen_prompt(tpl, demos, x, instruction) for x in task.test]
+        prompts = [P.build_gen_prompt(tpl, demos, x) for x in task.test]
 
         too_long, mean_len = self._too_long(prompts, reserve=max_new_tokens + 64)
         if too_long:
             return {"status": "too_long", "mean_prompt_tokens": round(mean_len)}, []
 
         outputs = self.model.generate_batch(prompts, max_new_tokens)
-        if qa:  # acc = exact match, f1 = token-level F1 (official HotpotQA answer metrics)
-            preds = []
-            for i, (x, text) in enumerate(zip(task.test, outputs)):
-                pred = clean_prediction(text)
-                preds.append({"idx": i, "gold": x["gold"], "pred": pred, "correct": bool(exact_match(pred, x["gold"])),
-                              "f1": f1_score(pred, x["gold"]), "output": text})
-            row = {"status": "ok", "n": len(preds), "acc": _mean([p["correct"] for p in preds]),
-                   "f1": _mean([p["f1"] for p in preds]), "mean_prompt_tokens": round(mean_len)}
-            return row, preds
+        extract, same = (extract_boxed, same_math) if task.name.startswith("math") else (extract_number, same_number)
         preds = []
         for i, (x, text) in enumerate(zip(task.test, outputs)):
-            pred = extract_number(text)
+            pred = extract(text)
             preds.append({"idx": i, "gold": x["gold"], "pred": pred,
-                          "correct": same_number(pred, x["gold"]), "output": text})
+                          "correct": same(pred, x["gold"]), "output": text})
         row = {"status": "ok", "n": len(preds), "acc": _mean([p["correct"] for p in preds]),
                "mean_prompt_tokens": round(mean_len)}
         return row, preds
@@ -221,8 +212,7 @@ def _mean(xs) -> float:
 
 
 def _fmt(row: dict) -> str:
-    keys = ["k", "mode", "template", "demo_seed", "perm_seed", "status", "acc", "f1", "acc_cal", "acc_flip",
-            "mean_prompt_tokens", "seconds"]
+    keys = ["k", "mode", "template", "demo_seed", "perm_seed", "status", "acc", "acc_cal", "acc_flip"]
     parts = []
     for k in keys:
         v = row.get(k)
