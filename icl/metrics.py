@@ -48,3 +48,71 @@ def extract_number(text: str) -> str | None:
 
 def same_number(pred: str | None, gold: str) -> bool:
     return pred is not None and abs(float(pred) - float(gold)) < 1e-6
+
+
+# ----------------------------------------------------------------------------
+# MATH (Hendrycks et al. 2021): final answers are LaTeX expressions in \boxed{}
+# ----------------------------------------------------------------------------
+
+
+def last_boxed(text: str) -> str | None:
+    """Content of the last ``\\boxed{...}`` in ``text`` (brace-matched)."""
+    i = text.rfind("\\boxed")
+    j = text.find("{", i) if i >= 0 else -1
+    if j < 0:
+        return None
+    depth = 0
+    for k in range(j, len(text)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[j + 1 : k]
+    return None  # unbalanced braces (e.g. generation was cut off)
+
+
+def extract_boxed(text: str) -> str | None:
+    """The model's final answer: the last \\boxed{} before it starts a new problem."""
+    text = re.split(r"\n\s*(?:Question|Problem|Q):", text)[0]
+    return last_boxed(text)
+
+
+def normalize_math(s: str) -> str:
+    """Light normalisation so that trivially different spellings of the same
+    answer compare equal (spacing, \\dfrac vs \\frac, units, ``x=3`` vs ``3``)."""
+    s = s.strip().rstrip(".")
+    s = re.sub(r"\\text\{([^{}]*)\}", r"\1", s)          # \text{cm} -> cm
+    s = re.sub(r"(?<!\\)\\[!,;: ]", "", s)  # LaTeX spacing (but keep the row separator \\\\ of matrices)
+    for junk in ["\\left", "\\right", "\\$", "$", "\\%", "%", "^\\circ", "^{\\circ}", "\\degree"]:
+        s = s.replace(junk, "")
+    s = s.replace("dfrac", "frac").replace("tfrac", "frac")
+    s = re.sub(r"\\frac(\d)(\d)", r"\\frac{\1}{\2}", s)  # \frac12 -> \frac{1}{2}
+    s = re.sub(r"\\sqrt(\d)", r"\\sqrt{\1}", s)
+    s = re.sub(r"\s+", "", s)
+    m = re.fullmatch(r"[A-Za-z]=(.+)", s)                  # "x=5" -> "5"
+    if m:
+        s = m.group(1)
+    return s
+
+
+def _to_float(s: str) -> float | None:
+    if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?", s):  # 1,000 -> 1000 (tuples like 1,2 are untouched)
+        s = s.replace(",", "")
+    m = re.fullmatch(r"(-?)\\frac\{(\d+)\}\{(\d+)\}", s)
+    if m and int(m.group(3)) != 0:
+        return (-1 if m.group(1) else 1) * int(m.group(2)) / int(m.group(3))
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def same_math(pred: str | None, gold: str) -> bool:
+    if pred is None:
+        return False
+    a, b = normalize_math(pred), normalize_math(gold)
+    if a == b:
+        return True
+    fa, fb = _to_float(a), _to_float(b)
+    return fa is not None and fb is not None and abs(fa - fb) < 1e-6
